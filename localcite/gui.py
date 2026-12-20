@@ -4,7 +4,7 @@ import gettext, os, sqlite3, sys
 from pathlib import Path
 import gi
 gi.require_version("Gtk","4.0")
-from gi.repository import Gtk,Gdk,Gio,GLib
+from gi.repository import Gtk,Gdk,Gio,GLib,Pango
 from .library import Library
 from .formats import load,ris,enw,bibtex
 from .styles import bibliography,citation
@@ -40,17 +40,19 @@ class Window(Gtk.ApplicationWindow):
     def __init__(self,app,lib):
         super().__init__(application=app,title="LocalCite")
         self.lib=lib;self.current_group=None;self.active_id=None;self.edit_fields={};self.refreshing=False
-        self.set_default_size(1280,820);self.set_size_request(850,540)
+        self.sort_key="year";self.sort_reverse=True;self.compact=True
+        self.set_default_size(1440,860);self.set_size_request(1000,580)
         self.connect("close-request",self.on_close)
         root=box(space=0);self.set_child(root)
         header=Gtk.HeaderBar();self.set_titlebar(header)
-        header.set_title_widget(Gtk.Label(label="LocalCite"))
+        brand=Gtk.Label(label="LocalCite");brand.add_css_class("title-3");header.set_title_widget(brand)
         header.pack_start(button(tr("Import","导入"),self.import_files,"suggested-action"))
         header.pack_start(button(tr("New reference","新建文献"),self.new_reference))
         header.pack_end(button(tr("Export","导出"),self.export))
         header.pack_end(button(tr("Backup","备份"),self.backup))
+        root.append(self.build_menubar(app))
         main=Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        main.set_wide_handle(True);main.set_position(230);main.set_vexpand(True);root.append(main)
+        main.set_wide_handle(True);main.set_position(210);main.set_vexpand(True);root.append(main)
         side=margin(box(),12);side.set_size_request(180,-1)
         side.append(label(tr("Library","文献库"),"title-3"))
         self.group_list=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE);self.group_list.add_css_class("navigation-sidebar")
@@ -59,15 +61,22 @@ class Window(Gtk.ApplicationWindow):
         bar.append(button("+",self.new_group));bar.append(button(tr("Rename","重命名"),self.rename_group));bar.append(button("−",self.delete_group));side.append(bar)
         side.append(label(tr("Database is stored locally","数据仅保存在本机"),"dim-label"))
         main.set_start_child(side);main.set_resize_start_child(False);main.set_shrink_start_child(False)
-        detail_pane=Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL);detail_pane.set_position(570);detail_pane.set_wide_handle(True)
+        detail_pane=Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL);detail_pane.set_position(730);detail_pane.set_wide_handle(True)
         main.set_end_child(detail_pane)
-        center=margin(box(),12);center.set_size_request(320,-1)
+        center=margin(box(),12);center.set_size_request(475,-1)
         self.search=Gtk.SearchEntry(placeholder_text=tr("Search title, author, DOI, keyword…","检索题名、作者、DOI、关键词…"))
         self.search.connect("search-changed", lambda *_:self.refresh());center.append(self.search)
         row=box(Gtk.Orientation.HORIZONTAL,6)
         self.count=label("");self.count.set_hexpand(True);row.append(self.count)
-        self.select_all=button(tr("Select all","全选"),self.select_everything);row.append(self.select_all);center.append(row)
-        self.refs=Gtk.ListBox(selection_mode=Gtk.SelectionMode.MULTIPLE);self.refs.add_css_class("boxed-list")
+        self.select_all=button(tr("Select all","全选"),self.select_everything);row.append(self.select_all)
+        self.view_mode=Gtk.DropDown.new_from_strings([tr("Table","表格"),tr("Cards","卡片")]);self.view_mode.connect("notify::selected",self.toggle_view);row.append(self.view_mode);center.append(row)
+        self.column_header=box(Gtk.Orientation.HORIZONTAL,0);self.column_header.add_css_class("toolbar")
+        self.column_groups={k:Gtk.SizeGroup.new(Gtk.SizeGroupMode.HORIZONTAL) for k in ("authors","year","journal")};self.column_cells=[]
+        for key,en,zh,width in [("authors","Author","作者",116),("year","Year","年份",58),("title","Title","题名",-1),("journal","Source","期刊 / 来源",152)]:
+            h=button(tr(en,zh),lambda _,k=key:self.change_sort(k),"flat");h.set_size_request(width,-1);h.set_hexpand(key=="title");self.column_header.append(h)
+            if key in self.column_groups:self.column_groups[key].add_widget(h)
+        center.append(self.column_header)
+        self.refs=Gtk.ListBox(selection_mode=Gtk.SelectionMode.MULTIPLE);self.refs.add_css_class("boxed-list");self.refs.add_css_class("data-table")
         self.refs.connect("selected-rows-changed",self.selection_changed)
         center.append(scroll(self.refs))
         ops=box(Gtk.Orientation.HORIZONTAL,5)
@@ -75,7 +84,7 @@ class Window(Gtk.ApplicationWindow):
         ops.append(button(tr("Remove from group","移出分组"),self.remove_group_members))
         ops.append(button(tr("Delete","删除"),self.delete_refs,"destructive-action"))
         center.append(ops);detail_pane.set_start_child(center)
-        detail=margin(box(),12);detail.set_size_request(310,-1)
+        detail=margin(box(),12);detail.set_size_request(330,-1)
         self.detail_title=label(tr("Reference details","文献详情"),"title-3");self.detail_title.set_wrap(True);detail.append(self.detail_title)
         stack=Gtk.Stack();stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE);stack.set_vexpand(True)
         view=Gtk.StackSwitcher(stack=stack);detail.append(view);detail.append(stack)
@@ -108,6 +117,54 @@ class Window(Gtk.ApplicationWindow):
         self.status=label(tr("Ready","就绪"),"dim-label");self.status.set_wrap(True)
         statusbar=margin(self.status,8);root.append(statusbar)
         self.refresh_groups();self.refresh()
+    def build_menubar(self,app):
+        root=Gio.Menu()
+        sections=[
+          (tr("File","文件"),[("import",tr("Import references…","导入文献…"),self.import_files,"<Control>i"),
+             ("new-reference",tr("New reference…","新建文献…"),self.new_reference,"<Control>n"),
+             ("export",tr("Export references…","导出文献…"),self.export,"<Control>e"),
+             ("backup",tr("Back up library…","备份文献库…"),self.backup,None),
+             ("quit",tr("Close window","关闭窗口"),lambda *_:self.close(),"<Control>q")]),
+          (tr("References","文献"),[("save",tr("Save changes","保存修改"),self.save,"<Control>s"),
+             ("select-all",tr("Select all references","全选文献"),self.select_everything,"<Control><Shift>a"),
+             ("attach-pdf",tr("Attach local PDF…","关联本地 PDF…"),self.attach_pdf,None),
+             ("open-pdf",tr("Open attached PDF","打开关联 PDF"),self.open_pdf,None),
+             ("delete-refs",tr("Delete selected references…","删除所选文献…"),self.delete_refs,None)]),
+          (tr("Groups","分组"),[("new-group",tr("Create group…","新建分组…"),self.new_group,None),
+             ("rename-group",tr("Rename group…","重命名分组…"),self.rename_group,None),
+             ("assign-group",tr("Add to group…","加入分组…"),self.assign_group,None),
+             ("remove-group",tr("Remove from group","移出分组"),self.remove_group_members,None)]),
+          (tr("Citations","引文"),[("copy-bib",tr("Copy bibliography","复制参考文献"),self.copy_bibliography,None),
+             ("copy-cite",tr("Copy numbered citation","复制编号引文"),self.copy_citation,None)]),
+          (tr("Help","帮助"),[("about",tr("About LocalCite","关于 LocalCite"),self.about,None)])]
+        for name,actions in sections:
+            menu=Gio.Menu()
+            for key,title,handler,accel in actions:
+                a=Gio.SimpleAction.new(key,None);a.connect("activate",handler);self.add_action(a)
+                menu.append(title,"win."+key)
+                if accel:app.set_accels_for_action("win."+key,[accel])
+            root.append_submenu(name,menu)
+        return Gtk.PopoverMenuBar.new_from_model(root)
+    def about(self,*_):
+        d=Gtk.AboutDialog(transient_for=self,modal=True,program_name="LocalCite",version=__version__,
+                         comments=tr("Independent offline Linux reference manager","独立的 Linux 离线文献管理器"),
+                         website="https://github.com/LIghtJUNction/localcite",license_type=Gtk.License.MIT_X11)
+        d.present()
+    def toggle_view(self,*_):
+        self.compact=self.view_mode.get_selected()==0
+        self.column_header.set_visible(self.compact)
+        self.refresh()
+    def change_sort(self,key):
+        self.sort_reverse=(not self.sort_reverse) if self.sort_key==key else key=="year"
+        self.sort_key=key;self.refresh()
+    def table_cell(self,value,width,flex=False,key="title"):
+        l=label(value);l.set_wrap(True);l.set_wrap_mode(Pango.WrapMode.WORD_CHAR);l.set_lines(2);l.set_ellipsize(Pango.EllipsizeMode.END)
+        l.set_tooltip_text(value);l.set_size_request(width,-1);l.set_hexpand(flex);l.set_margin_start(5);l.set_margin_end(5)
+        l.set_max_width_chars({"authors":12,"year":6,"journal":19,"title":35}[key])
+        if key in self.column_groups:
+            self.column_groups[key].add_widget(l);self.column_cells.append((key,l))
+        l.set_margin_top(5);l.set_margin_bottom(5)
+        return l
     def on_close(self,*_): self.lib.close();return False
     def say(self,text):self.status.set_text(text)
     def fail(self,ex):
@@ -117,7 +174,11 @@ class Window(Gtk.ApplicationWindow):
     def selected_ids(self):return [r.ref_id for r in self.refs.get_selected_rows()]
     def current_refs(self):
         ids=self.selected_ids()
-        return [self.lib.get(i) for i in ids] if ids else self.lib.find(self.search.get_text(),self.current_group)
+        if ids:return [self.lib.get(i) for i in ids]
+        refs=[];row=self.refs.get_first_child()
+        while row is not None:
+            refs.append(self.lib.get(row.ref_id));row=row.get_next_sibling()
+        return refs
     def refresh_groups(self):
         prior=self.current_group;self.refreshing=True
         while (child:=self.group_list.get_first_child()) is not None:self.group_list.remove(child)
@@ -132,17 +193,31 @@ class Window(Gtk.ApplicationWindow):
         self.current_group=row.group_id if row else None;self.active_id=None;self.refresh()
     def refresh(self):
         selected=set(self.selected_ids());self.refreshing=True
+        for key,cell in self.column_cells:self.column_groups[key].remove_widget(cell)
+        self.column_cells.clear()
         while (child:=self.refs.get_first_child()) is not None:self.refs.remove(child)
         data=self.lib.find(self.search.get_text(),self.current_group)
+        def key(r):
+            val=getattr(r,self.sort_key)
+            if isinstance(val,list):val=val[0] if val else ""
+            return (str(val).casefold(),r.title.casefold())
+        data.sort(key=key,reverse=self.sort_reverse)
         rows=[]
         for r in data:
             row=Gtk.ListBoxRow();row.ref_id=r.id
-            v=margin(box(space=3),10)
-            t=label(r.title);t.set_wrap(True);t.set_max_width_chars(72);t.add_css_class("heading");v.append(t)
-            subtitle=" · ".join(x for x in [", ".join(r.authors[:2])+(" et al." if len(r.authors)>2 else ""),r.year,r.journal] if x)
-            l=label(subtitle or tr("No author information","无作者信息"),"caption");l.set_wrap(True);l.set_max_width_chars(72);v.append(l)
-            if r.doi:
-                doi=label(r.doi,"caption");doi.set_ellipsize(3);v.append(doi)
+            if self.compact:
+                v=box(Gtk.Orientation.HORIZONTAL,0)
+                author=r.authors[0]+(" et al." if len(r.authors)>1 else "") if r.authors else "—"
+                for keyname,value,width,flex in [("authors",author,106,False),("year",r.year or "—",48,False),("title",r.title,-1,True),("journal",r.journal or "—",142,False)]:
+                    v.append(self.table_cell(value,width,flex,keyname))
+                row.set_tooltip_text(r.title+"\n"+r.doi if r.doi else r.title)
+            else:
+                v=margin(box(space=3),10)
+                t=label(r.title);t.set_wrap(True);t.set_max_width_chars(72);t.add_css_class("heading");v.append(t)
+                subtitle=" · ".join(x for x in [", ".join(r.authors[:2])+(" et al." if len(r.authors)>2 else ""),r.year,r.journal] if x)
+                l=label(subtitle or tr("No author information","无作者信息"),"caption");l.set_wrap(True);l.set_max_width_chars(72);v.append(l)
+                if r.doi:
+                    doi=label(r.doi,"caption");doi.set_ellipsize(Pango.EllipsizeMode.END);v.append(doi)
             row.set_child(v);self.refs.append(row);rows.append(row)
             if r.id in selected:self.refs.select_row(row)
         if not self.refs.get_selected_rows() and rows:self.refs.select_row(rows[0])

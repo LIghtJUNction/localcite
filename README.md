@@ -6,7 +6,7 @@ LocalCite is an independent MIT-licensed project, not an official port of or aff
 
 ## Features
 
-- Linux-native GTK4 desktop interface, with Chinese and English labels.
+- Linux-native GTK4 desktop interface, with Chinese and English labels, menu shortcuts, sortable compact reference table and card view.
 - SQLite libraries stored entirely on the local machine; separate libraries via `--library`.
 - Import and export RIS, EndNote tagged (ENW), and BibTeX.
 - Import provenance (database name, original filename, time), DOI deduplication, title/year fallback and non-destructive metadata enrichment.

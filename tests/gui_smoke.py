@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert w.lib.get(w.active_id).notes=="GTK smoke test"
             w.copy_bibliography()
             assert w.lib.find("Alpha")[0].title=="Alpha"
+            w.search.set_text("");w.refresh();w.change_sort("title");assert w.refs.get_first_child().ref_id==w.lib.find("Alpha")[0].id
+            w.view_mode.set_selected(1);assert not w.compact
+            w.view_mode.set_selected(0);assert w.compact
             w.library_path=str(p)
         except Exception as e:
             failures.append(e)
