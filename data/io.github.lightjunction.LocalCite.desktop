@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=LocalCite
+GenericName=Local Reference Manager
+Name[zh_CN]=LocalCite 文献管理
+Comment=Manage references without an account
+Comment[zh_CN]=无需账户的本地文献管理
+Exec=localcite gui
+Icon=accessories-text-editor
+Terminal=false
+Categories=Education;Science;Office;
+Keywords=RIS;BibTeX;Bibliography;References;Citations;
+StartupNotify=true
